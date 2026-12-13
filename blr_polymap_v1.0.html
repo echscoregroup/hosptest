@@ -1,0 +1,130 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ECHS Polyclinics</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css"><script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<style>
+body{margin:0;font-family:Arial,sans-serif;color:#0b1f4b}
+header{background:#0b1f4b;color:#fff;padding:8px}h1{margin:0;font-size:17px;color:#e8b93c}
+button,select,input{font-size:14px;padding:6px;margin:3px 1px;border:2px solid #e8b93c;border-radius:6px;background:#fff;color:#0b1f4b}
+#map,#cp{height:80vh;min-height:560px}#cp{position:relative;background:#f7f5ee;overflow:hidden}#cp svg{position:absolute;left:0;top:0}
+.box{position:absolute;box-sizing:border-box;border-radius:5px;color:#fff;font-size:10px;line-height:12px;text-align:center;padding:2px;border:1px solid #e8b93c;cursor:pointer;overflow:hidden;white-space:nowrap}
+.d{background:none;border:0}li{margin:6px 0}
+</style><script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script></head><body>
+<header><h1>Ex-Servicemen Contributory Health Scheme (ECHS)</h1><small id="ttl">Empanelled hospitals</small><br><small><b>Positions approximate. Confirm the address before you travel.</b></small><br>
+<span id="pick" style="display:none">Choose rc_blr Excel, pc_blr Excel AND areas_blr.csv together (hold Ctrl): <input type="file" id="f" multiple></span><br>
+<button id="mh">Hospitals</button><button id="mp">Polyclinics</button><br><select id="pl"></select><select id="fr"></select><select id="to"></select><select id="cat"></select><button id="more"></button><button id="me">My location</button><button id="v">Show street map</button><br><small id="msg"></small></header>
+<p id="rep" style="background:#e8b93c;margin:0;padding:6px"></p>
+<div id="cp"></div><div id="map" style="display:none"></div>
+<div style="padding:10px"><b id="nh"></b><ol id="list"></ol></div>
+<script>
+const C={MS:['Multi / Super speciality','#0b1f4b'],EY:['Eye','#0a6b4c'],DN:['Dental','#6b3fa0'],LB:['Lab / diagnostic','#9a4d00'],AY:['AYUSH','#47700c']};
+//P-START
+const MERGE={BANGALORE:'BENGALURU',KALABURGI:'KALABURAGI'};
+const clean=t=>String(t??'').replace(/\u00a0/g,' ').trim();
+function parse(rows){const out=[];let place='',h=null,on=false;
+ for(const r of rows){const [a,b,c,d,e,f]=[0,1,2,3,4,5].map(i=>clean(r[i]));
+  if(a=='Sr.No'){on=true;continue} if(!on)continue;
+  if(a&&!b&&isNaN(a)){place=MERGE[a.toUpperCase()]||a.toUpperCase();h=null;continue}
+  if(a&&b){h={place,full:b,ad:[],ct:[],to:f,fac:''};out.push(h)} if(!h)continue;
+  if(/^1\)/.test(c)){if(!/^1\)\s*NA/.test(c))h.fac=c}else if(c)h.ad.push(c.replace(/,\s*$/,''));
+  if(d)h.ct.push(d);}
+ return out}
+const cat=n=>/DENT/.test(n)?'DN':/EYE|NETH|NETRA|OPH|RETINA/.test(n)?'EY':/PATH|DIAGNOS|SCAN|THYROCARE/.test(n)?'LB':/AYUR/.test(n)?'AY':'MS';
+const norm=t=>' '+t.toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim()+' ';
+function prepare(rows,areas){
+ const A=areas.slice(1).filter(r=>r[2]&&r[3]).map(r=>({p:clean(r[0]).toUpperCase(),k:clean(r[1]),lat:+r[2],lon:+r[3]}));
+ const H=parse(rows);
+ H.forEach(h=>{h.a=h.ad.join(', ');h.c=cat(h.full.toUpperCase());
+  h.n=h.full.split(/\(| - /)[0].trim();if(h.n.length>30)h.n=h.n.slice(0,29)+'\u2026';
+  const t=norm(h.full+' '+h.a),m=A.find(x=>x.p==h.place&&x.k&&t.includes(norm(x.k)))||A.find(x=>x.p==h.place&&!x.k);
+  h.lat=m?m.lat:null;h.lon=m?m.lon:null});
+ const centre={};A.forEach(x=>{if(!x.k||!centre[x.p])centre[x.p]=[x.lat,x.lon]});
+ return {H,centre}}
+//P-END
+const $=i=>document.getElementById(i),esc=t=>String(t).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+let H=[],centre={},home=L.latLng(12.976,77.603),mine=null,ref='',all=false,isMap=false,map,layer,mode='H',P=[],line=null;
+$('cat').innerHTML='<option value="">All categories</option>'+Object.entries(C).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('');
+const km=h=>home.distanceTo([h.lat,h.lon])/1000;
+const ang=h=>Math.atan2((h.lon-home.lng)*Math.cos(home.lat*Math.PI/180),h.lat-home.lat);
+const dir=h=>['N','NE','E','SE','S','SW','W','NW'][(Math.round(ang(h)/(Math.PI/4))+8)%8];
+const match=()=>mode=='P'?P:H.filter(h=>(!$('pl').value||h.place==$('pl').value)&&(!$('cat').value||h.c==$('cat').value));
+const near=()=>{if(mode=='P'&&$('to').value!=='')return [P[$('to').value]].filter(h=>h.lat);
+ const a=match().filter(h=>h.lat&&!(mode=='P'&&h===P[$('fr').value])).sort((x,y)=>km(x)-km(y));
+ return all||(mode=='H'&&$('pl').value)?a:a.slice(0,mode=='P'?5:15)};
+const size=h=>({w:Math.max(66,h.n.length*6+10),ht:30});
+const html=h=>`<b>${esc(h.n)}</b><br>about ${km(h).toFixed(1)} km ${dir(h)}`;
+const info=h=>`<b>${esc(h.full)}</b><br>${C[h.c][0]}<br>${esc(h.a)}`;
+function nudge(B,W,T){
+ for(let n=0,m=1;n<600&&m;n++){m=0;
+  for(let i=0;i<B.length;i++)for(let j=i+1;j<B.length;j++){const u=B[i],v=B[j],dx=v.x-u.x,dy=v.y-u.y,ox=(u.w+v.w)/2+3-Math.abs(dx),oy=(u.ht+v.ht)/2+3-Math.abs(dy);
+   if(ox<=0||oy<=0)continue;m=1;const k=ox<oy?'x':'y',d=(Math.min(ox,oy)+.5)*((k=='x'?dx:dy)<0?-1:1),a=u.fix?0:v.fix?1:.5;u[k]-=d*a;v[k]+=d*(1-a)}
+  if(W)B.forEach(b=>{if(!b.fix){b.x=Math.min(W-b.w/2,Math.max(b.w/2,b.x));b.y=Math.min(T-b.ht/2,Math.max(b.ht/2,b.y))}});
+ }
+}
+function compass(){
+ const el=$('cp');el.style.height=all?Math.max(1100,near().length*34)+'px':'80vh';el.innerHTML='';
+ const W=el.clientWidth,T=el.clientHeight,cx=W/2,cy=T/2,a=near();if(!a.length)return;
+ const max=Math.max(...a.map(km)),R=Math.min(W,T)/2-25,r=d=>Math.sqrt(d/max)*R;
+ const B=a.map(h=>{const px=cx+r(km(h))*Math.sin(ang(h)),py=cy-r(km(h))*Math.cos(ang(h));return{h,px,py,x:px,y:py,...size(h)}});
+ nudge([{x:cx,y:cy+8,w:Math.max(50,ref.length*8+12),ht:46,fix:1},...B],W,T);
+ let s=`<svg width="${W}" height="${T}">`;
+ [2,5,10,20,50,100,200,400].filter(d=>d<=max*1.1).forEach(d=>s+=`<circle cx="${cx}" cy="${cy}" r="${r(d)}" fill="none" stroke="#bbb" stroke-dasharray="4"/><text x="${cx+3}" y="${cy-r(d)-2}" font-size="11" fill="#666">${d} km</text>`);
+ [['N',cx,14],['S',cx,T-5],['W',10,cy],['E',W-12,cy]].forEach(([t,x,y])=>s+=`<text x="${x}" y="${y}" text-anchor="middle" font-weight="bold" fill="#0b1f4b">${t}</text>`);
+ B.forEach(b=>s+=`<line x1="${b.px}" y1="${b.py}" x2="${b.x}" y2="${b.y}" stroke="${C[b.h.c][1]}"/><circle cx="${b.px}" cy="${b.py}" r="3" fill="${C[b.h.c][1]}"/>`);
+ el.innerHTML=s+`<circle cx="${cx}" cy="${cy}" r="11" fill="#d00" stroke="#e8b93c" stroke-width="3"/><text x="${cx}" y="${cy+27}" text-anchor="middle" font-weight="bold" font-size="13" fill="#b00" stroke="#fff" stroke-width="4" paint-order="stroke">${ref}</text></svg>`;
+ B.forEach(b=>{const d=document.createElement('div');d.className='box';d.style.cssText=`left:${b.x-b.w/2}px;top:${b.y-b.ht/2}px;width:${b.w}px;height:${b.ht}px;background:${C[b.h.c][1]}`;d.innerHTML=html(b.h);el.append(d)});
+}
+function pins(){
+ layer.clearLayers();if(line)L.polyline(line,{color:'#d00',weight:3,dashArray:'8'}).addTo(layer);
+ const B=near().map(h=>{const p=map.latLngToLayerPoint([h.lat,h.lon]);return{h,p,x:p.x,y:p.y,...size(h)}}),p=map.latLngToLayerPoint(home);
+ nudge([{x:p.x,y:p.y,w:24,ht:24,fix:1},...B]);
+ B.forEach(b=>{const at=map.layerPointToLatLng([b.x,b.y]),c=C[b.h.c][1];
+  L.polyline([[b.h.lat,b.h.lon],at],{color:c,weight:1.5}).addTo(layer);L.circleMarker([b.h.lat,b.h.lon],{radius:3,color:c}).addTo(layer);
+  L.marker(at,{icon:L.divIcon({className:'d',iconSize:[b.w,b.ht],html:`<div class="box" style="width:${b.w}px;height:${b.ht}px;background:${c}">${html(b.h)}</div>`})}).bindPopup(info(b.h)).addTo(layer)});
+ L.circleMarker(home,{radius:9,color:'#e8b93c',weight:4,fillColor:'#d00',fillOpacity:1}).bindTooltip(ref,{permanent:true,direction:'bottom'}).addTo(layer);
+}
+const MG=[12.976,77.603];
+const D=h=>h.lat?'about '+km(h).toFixed(1)+' km '+dir(h):'<b>Position not yet available</b>';
+const hosp=h=>`<li><b style="color:${C[h.c][1]}">${esc(h.full)}</b> (${C[h.c][0]})<br>${esc(h.a)}, ${esc(h.place)}<br>${esc(h.ct.join(', '))}. Valid to ${esc(h.to.replace(/^(\d+)\/(\d+)\/(\d\d)$/,'$2-$1-20$3'))}<br>${D(h)}${h.fac?'<br><small>'+esc(h.fac)+'</small>':''}</li>`;
+const pcl=h=>`<li><b style="color:${C[h.c][1]}">${esc(h.full)}</b><br>${esc(h.a)}<br>OIC: ${esc(h.oic)}<br>Mobile: ${h.mob.map(m=>`<a href="tel:${esc(m)}">${esc(m)}</a>`).join(', ')||'not listed'}${h.mail?'<br>'+esc(h.mail):''}<br>${D(h)}</li>`;
+function show(){
+ const isP=mode=='P',p=$('pl').value,c=centre[p],from=isP?P[$('fr').value]:null,to=isP?P[$('to').value]:null;
+ if(from&&from.lat){home=L.latLng(from.lat,from.lon);ref=from.n}else if(mine){home=mine;ref='Your location'}else if(!isP&&p&&c){home=L.latLng(c);ref=p+' centre'}else{home=L.latLng(MG);ref='MG Road'}
+ line=to&&to.lat?[home,[to.lat,to.lon]]:null;
+ for(const [id,on] of [['pl',!isP],['cat',!isP],['fr',isP],['to',isP]])$(id).style.display=on?'':'none';
+ 
+ $('msg').innerHTML=line?`<b style="font-size:16px">${esc(ref)} to ${esc(to.n)}: about ${km(to).toFixed(1)} km ${dir(to)}, straight line. Road distance is longer.</b>`:'Distance and direction are from: '+esc(ref);
+ $('more').style.display=(!isP&&p)||to?'none':'';$('more').textContent=all?'Nearest only':'Show all';$('v').textContent=isMap?'Show compass view':'Show street map';
+ $('cp').style.display=isMap?'none':'';$('map').style.display=isMap?'':'none';
+ const a=near();$('cp').style.height=a.length>20?Math.max(900,a.length*34)+'px':'80vh';
+ if(isMap){
+  if(!map){map=L.map('map',{zoomSnap:.25}).setView(home,11);L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles &copy; Esri and its data providers'}).addTo(map);layer=L.layerGroup().addTo(map);map.on('zoomend',pins)}
+  map.invalidateSize();map.fitBounds([[home.lat,home.lng],...a.map(h=>[h.lat,h.lon])],{padding:[40,40],maxZoom:14,animate:false});pins();
+ }else compass();
+ if(!isP){const l=a.concat(match().filter(h=>!h.lat));$('nh').textContent=l.length+' hospitals';$('list').innerHTML=l.map(hosp).join('');return}
+ const l=to?[from,to].filter(Boolean):(from?[from]:[]).concat(a,P.filter(h=>!h.lat));
+ $('nh').textContent='Polyclinics';let t=l.map(pcl).join('');
+ if(H.length&&from&&!to&&from.lat)t+='<p><b>Empanelled hospitals nearest to '+esc(from.n)+'</b> (nearness only, not a referral choice)</p>'+H.filter(h=>h.lat).sort((x,y)=>km(x)-km(y)).slice(0,5).map(hosp).join('');
+ $('list').innerHTML=t;
+}
+const COL=['#c0392b','#1f618d','#117a65','#7d3c98','#9c640c','#2c3e50','#ad1457','#4d7c0f','#00838f','#6d4c41','#3949ab','#d35400','#004d40','#880e4f','#556b2f','#0b1f4b','#5d6d7e'];
+function polys(rows,areas){const at=rows.findIndex(r=>r.some(x=>/POLYCLINIC NAME/i.test(x)));const hd=rows[at].map(x=>clean(x).toUpperCase()),col=k=>hd.findIndex(x=>x.startsWith(k));
+ const A=areas.filter(r=>clean(r[0])=='PC');
+ return rows.slice(at+1).filter(r=>clean(r[col('POLYCLINIC')])).map((r,i)=>{const g=k=>clean(r[col(k)]),n=g('POLYCLINIC'),a=g('ADDRESS'),m=A.find(x=>norm(n+' '+a).includes(norm(clean(x[1]))));
+  C['P'+i]=['Polyclinic',COL[i%COL.length]];
+  return{c:'P'+i,n,full:n+' Polyclinic',a,oic:g('OIC'),mob:g('MOBILE').split(/[,\/]/).map(clean).filter(x=>x.length>5),mail:g('OFFICIAL EMAIL').replace(/Copy$/i,'').replace(/^-$/,''),lat:m?+m[2]:null,lon:m?+m[3]:null}})}
+const rowsOf=buf=>{const wb=XLSX.read(buf,{type:'array'});return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,defval:''})};
+function start(x,y,ar,upd){const areas=rowsOf(ar);({H,centre}=prepare(rowsOf(x),areas));P=polys(rowsOf(y),areas);
+ const opt=P.map((h,i)=>`<option value="${i}">${esc(h.n)}</option>`).join('');$('fr').innerHTML='<option value="">From: near me</option>'+opt;$('to').innerHTML='<option value="">To: (none)</option>'+opt;
+ const places=[...new Set(H.map(h=>h.place))].sort();
+ $('pl').innerHTML='<option value="">Near me (all places)</option>'+places.map(p=>`<option>${esc(p)}</option>`).join('');
+ const un=H.filter(h=>!h.lat);
+ $('rep').textContent=`Check: ${H.length} hospitals read, ${H.length-un.length} placed, ${un.length} not placed, ${places.length} places. ${P.length} polyclinics, ${P.filter(h=>h.lat).length} placed. ${upd?'List updated on '+upd:'Test mode'}`;
+ if(upd){$('ttl').textContent+=', list updated on '+upd;if(location.pathname.includes('/hospmap'))$('rep').style.display='none'}
+ show()}
+$('pl').onchange=$('cat').onchange=$('fr').onchange=$('to').onchange=show;$('mh').onclick=()=>{mode='H';all=false;show()};$('mp').onclick=()=>{mode='P';all=false;show()};$('more').onclick=()=>{all=!all;show()};$('v').onclick=()=>{isMap=!isMap;show()};onresize=()=>P.length&&show();
+$('me').onclick=()=>navigator.geolocation.getCurrentPosition(q=>{mine=L.latLng(q.coords.latitude,q.coords.longitude);show()},()=>$('msg').textContent='Location not allowed. Choose a place instead.');
+const get=async f=>{const r=await fetch(f+'?t='+Date.now());if(!r.ok)throw Error(f);return r.arrayBuffer()};
+P=polys([["", "", "", "", "", "", ""], ["", "", "", "", "", "", ""], ["", "", "", "", "", "", ""], ["", "", "", "", "", "", ""], ["", "", "", "", "", "", ""], ["POLYCLINIC NAME", "OIC NAME & RANK", "TELE NO", "MIL", "MOBILE", "OFFICIAL EMAIL ID", "ADDRESS"], ["Bangalore (U)", "Gp Capt GU Naren (Retd)", "", "", "8762046578", "bangalore@echs.gov.inCopy", "ECHS Polyclinic Banglore (U),C/o Command Hosp Air Force Agram Post,Bangalore - 560007"], ["Yelahanka (Bangalore)", "Sqn Ldr A P Verma (Retd )", "", "", "8400334663", "yelahanka@echs.gov.inCopy", "ECHS Polyclinic Yalahanka, AF Stn ,Yelhanka, NH-7, Banglore - 560063"], ["Madikeri", "Lt Col Surane Subiah (Retd)", "", "", "8277514535", "madekeri@echs.gov.inCopy", "ECHS Polyclinic, Type 'c' New Extension, Near Janani Clinic , Madikeri, Kodagu - 571201"], ["Mangalore", "Col Nitin R Bhide", "", "", "9423623315", "mangalore@echs.gov.inCopy", "ECHS Polyclinic Mangalore, Near Ganapathi Temple,Urva Stores, PO-Ashoknagar, Mangalore"], ["Mysore", "Capt (IN) Mahendra Singh (Retd)", "", "", "8281359125", "mysore@echs.gov.inCopy", "ECHS Polyclinic Kalianda, 356/A5th Main, Gokulam, 2nd Stage, Mysore-570002"], ["Belgaum (Belagavi)", "Col Anil Dhaka (Retd)", "", "", "9141561401", "belgaum@echs.gov.inCopy", "ECHS Polyclinic Belgaum, Behind MH, Camp Belgaum Pin- 590009"], ["Bijapur", "Col Feroz B Karlekar (Retd)", "", "", "8277575330", "bijapur@echs.gov.inCopy", "ECHS Polyclinic Bijapur, H.NO.415/B/63, Datta Nivas, Near Dist Session Court, Navaraspur Colony, Vijaypur-586109"], ["Dharwad", "Gp Capt B Siva Kumar (Retd)", "", "", "7981300980", "dharwad@echs.gov.inCopy", "ECHS Polyclininc Dharwad, NCC Camp Area, Near Railway High School, Hubli, Dharwad - 580020"], ["Kolar", "Gp Capt R Fayaz Ahamed (Retd)", "", "", "9448642937, 8547746117", "kolar@echs.gov.inCopy", "ECHS Polyclinic Kolar,Plot No. 10&25, Archita Nilaya Tekal Main Road, Kolar - 563101"], ["Tumkur", "Wg Cdr R Ramaratnam (Retd)", "", "", "7042371544", "tumkur@echs.gov.inCopy", "ECHS Polyclinic Tumkur Opp Roti Ghar Junction, Outer Ring Road Kyatasandra, Tumkur - 572104"], ["Hassan", "Wg Cdr JP Raju, VM (Retd)", "", "", "9384281692", "hassan@echs.gov.inCopy", "ECHS Polyclinic Hassan No 2, Sainik Bhavan, Behind FD Marshal Cariappa Park, KHB Colony, Kuvembu Nagar, Hassan - 573201"], ["Shimoga", "Lt Col Jagadish H (Retd)", "", "", "9353475964", "shimoga@echs.gov.inCopy", "ECHS Polyclinic Shimoga Siddeshwara Nilaya, 4th Cross Achutha Rao Layout, Shimoga - 577201"], ["Virajpet", "Lt Col K Laxminarayana (Retd)", "", "", "8951579029", "pc-virajpet@echs.gov.inCopy", "ECHS Polyclinic Type 'D' Appaiah Swamy Road Virajpet, Kodagu, Karnataka- 571218"], ["BRV Bangalore", "Lt Col Suresh Kumar A, VMS (Retd)", "", "", "9765906092", "megbanglore@echs.gov.inCopy", "ECHS Polyclinic BRV, Integrated Army Veterans Complex, Cubbon Road, Bangalore - 560001"], ["Gulbarga", "Col Prahlad Kulkarni (Retd)", "", "", "9705667432", "-", "ECHS Polyclinic Gulbarga, B No 11-1220/1 (MIG-1) Amga Niwas Shanti Nagar, MSK Mil Road Gulbarga-585103"], ["White Field", "Col R Ratheesh Nair (Retd)", "", "", "9496058512", "pc-whitefield@echs.gov.inCopy", "ECHS Polyclinc Whitefield, Sandeep Vihar AWHO, Kannamangala Main Road, Bangalore-560115"], ["Bagalkot", "Lt Col UmaKanth S Phulari (Retd)", "", "", "9482988040", "-", "ECHS Polyclinc Bagalkot, c/o Sanjeevini Lajmi Hospital, 1st Floor Sector No-21 Near Fire office Behind New Bus Stand, Navanagar, Bagalkot-587103"]],[["place", "keyword", "lat", "lon"], ["BENGALURU", "Arabic College", "13.034", "77.620"], ["BENGALURU", "Sahakara Nagar", "13.054", "77.592"], ["BENGALURU", "Kadubeesanahalli", "12.938", "77.695"], ["BENGALURU", "Bellandur", "12.926", "77.675"], ["BENGALURU", "Kundalahalli", "12.956", "77.716"], ["BENGALURU", "Whitefield", "12.977", "77.728"], ["BENGALURU", "Kaggadasapura", "12.981", "77.676"], ["BENGALURU", "Domlur", "12.961", "77.638"], ["BENGALURU", "Indiranagar", "12.975", "77.641"], ["BENGALURU", "Indira Nagar", "12.975", "77.641"], ["BENGALURU", "CMH Road", "12.979", "77.640"], ["BENGALURU", "Koramangala", "12.932", "77.622"], ["BENGALURU", "John Nagar", "12.929", "77.621"], ["BENGALURU", "Johnnagar", "12.929", "77.621"], ["BENGALURU", "Frazer Town", "12.998", "77.614"], ["BENGALURU", "Cunningham", "12.987", "77.595"], ["BENGALURU", "Kalinga Rao", "12.964", "77.591"], ["BENGALURU", "Lalbag", "12.958", "77.588"], ["BENGALURU", "Gandhinagar", "12.977", "77.578"], ["BENGALURU", "Shivajinagar", "12.983", "77.603"], ["BENGALURU", "Chamarajpet", "12.958", "77.566"], ["BENGALURU", "Madhavanagar", "12.990", "77.578"], ["BENGALURU", "New BEL", "13.030", "77.565"], ["BENGALURU", "Rajajinagar", "12.991", "77.554"], ["BENGALURU", "Rajaji Nagar", "12.996", "77.553"], ["BENGALURU", "Jalahalli", "13.050", "77.525"], ["BENGALURU", "Nagasandra", "13.048", "77.500"], ["BENGALURU", "Yelahanka", "13.100", "77.583"], ["BENGALURU", "Yelhanka", "13.100", "77.583"], ["BENGALURU", "Bagalur", "13.125", "77.620"], ["BENGALURU", "Hennur", "13.020", "77.645"], ["BENGALURU", "HRBR", "13.018", "77.642"], ["BENGALURU", "Kalyan Nagar", "13.022", "77.640"], ["BENGALURU", "Bommasandra", "12.810", "77.694"], ["BENGALURU", "Hulimavu", "12.877", "77.596"], ["BENGALURU", "Bannerghatta", "12.896", "77.598"], ["BENGALURU", "Bannerghata", "12.910", "77.599"], ["BENGALURU", "Kanakapura", "12.918", "77.577"], ["BENGALURU", "J P Nagar", "12.908", "77.585"], ["BENGALURU", "JP Nagar", "12.908", "77.585"], ["BENGALURU", "Jayanagar", "12.928", "77.583"], ["BENGALURU", "Hosakerehalli", "12.928", "77.546"], ["BENGALURU", "BSK", "12.931", "77.556"], ["BENGALURU", "Kumbalgodu", "12.895", "77.461"], ["BENGALURU", "Kambipura", "12.895", "77.461"], ["BENGALURU", "Mysore Road", "12.945", "77.530"], ["BENGALURU", "Standage", "12.998", "77.613"], ["BENGALURU", "Malleswaram", "13.003", "77.570"], ["BENGALURU", "Solanki", "13.003", "77.570"], ["AMMATHI", "", "12.23", "75.86"], ["BAGALKOT", "", "16.18", "75.69"], ["BELAGAVI", "", "15.85", "74.50"], ["DAVANAGERE", "", "14.46", "75.92"], ["DHARWAD", "", "15.46", "75.01"], ["HASSAN", "", "13.01", "76.10"], ["HUBBALLI", "", "15.36", "75.12"], ["KALABURAGI", "", "17.33", "76.83"], ["KOLAR", "", "13.14", "78.13"], ["MADIKERI", "", "12.42", "75.74"], ["MANGALORE", "", "12.87", "74.85"], ["MANIPAL", "", "13.35", "74.79"], ["MYSURU", "", "12.30", "76.64"], ["SHIMOGA", "", "13.93", "75.57"], ["TUMKUR", "", "13.34", "77.10"], ["VIJAPUR", "", "16.83", "75.71"], ["PC", "560007", "12.962", "77.635"], ["PC", "560063", "13.116", "77.607"], ["PC", "571201", "12.421", "75.740"], ["PC", "Mangalore", "12.896", "74.836"], ["PC", "570002", "12.329", "76.629"], ["PC", "590009", "15.850", "74.505"], ["PC", "586109", "16.830", "75.710"], ["PC", "580020", "15.350", "75.140"], ["PC", "563101", "13.137", "78.130"], ["PC", "572104", "13.320", "77.140"], ["PC", "573201", "13.007", "76.100"], ["PC", "577201", "13.930", "75.570"], ["PC", "571218", "12.197", "75.805"], ["PC", "560001", "12.978", "77.607"], ["PC", "585103", "17.330", "76.830"], ["PC", "560115", "12.999", "77.758"], ["PC", "587103", "16.170", "75.660"]]);
+const opt=P.map((h,i)=>`<option value="${i}">${esc(h.n)}</option>`).join('');$('fr').innerHTML='<option value="">From: near me</option>'+opt;$('to').innerHTML='<option value="">To: (none)</option>'+opt;
+$('mh').remove();$('mp').remove();$('mh2')?.remove();$('rep').style.display='none';$('ttl').textContent='ECHS Polyclinics, Karnataka list';mode='P';all=true;isMap=true;show();
+</script></body></html>
